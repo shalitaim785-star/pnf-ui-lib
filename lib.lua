@@ -88,9 +88,12 @@ local Library: any = {
 
 	TweenInfo = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
 	TabTransitionInfo = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-	WindowAnimationInfo = TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+	WindowAnimationInfo = TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
 	DropdownTransitionInfo = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-	NotifyTweenInfo = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+	NotifyTweenInfo = TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+	NotifyEnterInfo = TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+	WindowFadeInfo = TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+	SidebarTransitionInfo = TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
 	TabSwipeOffset = 20,
 
 	Signals = {},
@@ -619,6 +622,39 @@ end
 
 --// Notifications \\
 local NotificationArea: Frame?
+local NotifyStack: { any } = {}
+local OpenDropdowns: { any } = {}
+local NotifyMaxStack = 5
+
+local NotifyTypes: { [string]: { Color: any, Glyph: string } } = {
+	Info = { Color = "AccentColor", Glyph = "i" },
+	Success = { Color = Color3.fromRGB(74, 222, 128), Glyph = "+" },
+	Warning = { Color = Color3.fromRGB(245, 185, 63), Glyph = "!" },
+	Error = { Color = "RedColor", Glyph = "X" },
+}
+
+local function getNotifyEnterOffset(): number
+	local side = tostring(Library.NotifySide):lower()
+	local width = if NotificationArea then NotificationArea.AbsoluteSize.X else 290
+	return if side:find("left", 1, true) then -(width + 16) else (width + 16)
+end
+
+local function notifyReflow()
+	local y = 0
+	for _, rec in ipairs(NotifyStack) do
+		if not rec.Dismissed then
+			if rec.Entered then
+				TweenService:Create(rec.Group, Library.NotifyTweenInfo, {
+					Position = UDim2.fromOffset(0, y),
+				}):Play()
+			else
+				-- Not yet on screen: keep the off-screen X offset, only pin the Y target
+				rec.Group.Position = UDim2.new(rec.Group.Position.X.Scale, rec.Group.Position.X.Offset, 0, y)
+			end
+			y += rec.Group.AbsoluteSize.Y + 6
+		end
+	end
+end
 
 function Library:SetNotifySide(side: string)
 	Library.NotifySide = side
@@ -634,12 +670,13 @@ end
 
 function Library:Notify(...: any)
 	if not NotificationArea then return nil end
-	local title, desc, duration = "PNF", "", 4
+	local title, desc, duration, notifType = "PNF", "", 4, "Info"
 	local first = select(1, ...)
 	if typeof(first) == "table" then
 		title = first.Title or "PNF"
 		desc = first.Description or first.Text or ""
 		duration = first.Time or first.Duration or 4
+		notifType = first.Type or first.Style or "Info"
 	else
 		title = tostring(first or "PNF")
 		local second = select(2, ...)
@@ -651,22 +688,47 @@ function Library:Notify(...: any)
 		end
 	end
 
-	local card = New("Frame", {
+	local typeKey = tostring(notifType):lower()
+	local style
+	if typeKey:find("succ", 1, true) then
+		style = NotifyTypes.Success
+	elseif typeKey:find("warn", 1, true) then
+		style = NotifyTypes.Warning
+	elseif typeKey:find("err", 1, true) then
+		style = NotifyTypes.Error
+	else
+		style = NotifyTypes.Info
+	end
+
+	-- CanvasGroup so the whole card (text, outline, accent bar, timer) fades as one unit.
+	-- The background must be a CHILD frame: CanvasGroup's own BackgroundColor3 is not
+	-- composited into the group texture, so it would ignore GroupTransparency and linger.
+	local group = New("CanvasGroup", {
 		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = "BackgroundColor",
+		BackgroundTransparency = 1,
 		ClipsDescendants = true,
+		GroupTransparency = 1,
+		Position = UDim2.fromOffset(getNotifyEnterOffset(), 0),
 		Size = UDim2.new(1, 0, 0, 0),
 		ZIndex = 201,
 		Parent = NotificationArea,
 	})
-	New("UICorner", { CornerRadius = UDim.new(0, Library.CornerRadius), Parent = card })
-	Library:AddOutline(card)
+	local cardBg = New("Frame", {
+		BackgroundColor3 = "BackgroundColor",
+		BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = 201,
+		Parent = group,
+	})
+	New("UICorner", { CornerRadius = UDim.new(0, Library.CornerRadius), Parent = cardBg })
+	Library:AddOutline(cardBg)
 
 	New("Frame", {
-		BackgroundColor3 = "AccentColor",
+		BackgroundColor3 = style.Color,
+		BorderSizePixel = 0,
 		Size = UDim2.new(0, 3, 1, 0),
 		ZIndex = 202,
-		Parent = card,
+		Parent = group,
 	})
 
 	local inner = New("Frame", {
@@ -675,16 +737,42 @@ function Library:Notify(...: any)
 		Position = UDim2.fromOffset(3, 0),
 		Size = UDim2.new(1, -3, 0, 0),
 		ZIndex = 202,
-		Parent = card,
+		Parent = group,
 	})
 	New("UIPadding", {
 		PaddingLeft = UDim.new(0, 10),
 		PaddingRight = UDim.new(0, 10),
-		PaddingTop = UDim.new(0, 8),
-		PaddingBottom = UDim.new(0, 10),
+		PaddingTop = UDim.new(0, 9),
+		PaddingBottom = UDim.new(0, 11),
 		Parent = inner,
 	})
-	New("UIListLayout", { Padding = UDim.new(0, 3), Parent = inner })
+	New("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 8),
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		Parent = inner,
+	})
+
+	New("TextLabel", {
+		BackgroundTransparency = 1,
+		FontFace = Library.Scheme.BoldFont,
+		Size = UDim2.fromOffset(16, 16),
+		Text = style.Glyph,
+		TextColor3 = style.Color,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		ZIndex = 203,
+		Parent = inner,
+	})
+
+	local texts = New("Frame", {
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -24, 0, 0),
+		ZIndex = 203,
+		Parent = inner,
+	})
+	New("UIListLayout", { Padding = UDim.new(0, 3), Parent = texts })
 
 	New("TextLabel", {
 		AutomaticSize = Enum.AutomaticSize.Y,
@@ -695,8 +783,8 @@ function Library:Notify(...: any)
 		TextSize = 14,
 		TextWrapped = true,
 		TextXAlignment = Enum.TextXAlignment.Left,
-		ZIndex = 203,
-		Parent = inner,
+		ZIndex = 204,
+		Parent = texts,
 	})
 
 	if desc ~= "" then
@@ -709,35 +797,118 @@ function Library:Notify(...: any)
 			TextSize = 13,
 			TextWrapped = true,
 			TextXAlignment = Enum.TextXAlignment.Left,
-			ZIndex = 203,
-			Parent = inner,
+			ZIndex = 204,
+			Parent = texts,
 		})
 	end
 
 	local timerBar = New("Frame", {
 		AnchorPoint = Vector2.new(0, 1),
-		BackgroundColor3 = "AccentColor",
+		BackgroundColor3 = style.Color,
+		BorderSizePixel = 0,
 		Position = UDim2.fromScale(0, 1),
 		Size = UDim2.new(1, 0, 0, 2),
-		ZIndex = 203,
-		Parent = card,
+		ZIndex = 204,
+		Parent = group,
 	})
 
-	TweenService:Create(timerBar, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
-		Size = UDim2.new(0, 0, 0, 2),
-	}):Play()
+	local clickZone = New("TextButton", {
+		BackgroundTransparency = 1,
+		FontFace = Library.Scheme.Font,
+		Size = UDim2.fromScale(1, 1),
+		Text = "",
+		TextSize = 0,
+		ZIndex = 205,
+		Parent = group,
+	})
 
-	local dismissed = false
+	local rec: any = {
+		Group = group,
+		Entered = false,
+		Dismissed = false,
+		Paused = false,
+		Remaining = duration,
+		Connections = {},
+	}
+
 	local function dismiss()
-		if dismissed then return end
-		dismissed = true
-		TweenService:Create(card, Library.NotifyTweenInfo, { BackgroundTransparency = 1 }):Play()
-		task.delay(0.22, function()
-			if card.Parent then card:Destroy() end
+		if rec.Dismissed then return end
+		rec.Dismissed = true
+		local idx = table.find(NotifyStack, rec)
+		if idx then table.remove(NotifyStack, idx) end
+		for _, c in ipairs(rec.Connections) do
+			if c.Connected then c:Disconnect() end
+		end
+		table.clear(rec.Connections)
+		-- Slide out toward the notification side while fading the whole card
+		TweenService:Create(group, Library.NotifyTweenInfo, { GroupTransparency = 1 }):Play()
+		TweenService:Create(group, Library.NotifyTweenInfo, {
+			Position = UDim2.fromOffset(getNotifyEnterOffset(), group.Position.Y.Offset),
+		}):Play()
+		task.delay(Library.NotifyTweenInfo.Time + 0.06, function()
+			if group.Parent then group:Destroy() end
 		end)
+		notifyReflow()
 	end
 
-	task.delay(duration, dismiss)
+	rec.Dismiss = dismiss
+
+	-- Cap the stack: gracefully drop the oldest notifications beyond the limit
+	while #NotifyStack >= NotifyMaxStack do
+		local oldest = NotifyStack[#NotifyStack]
+		if oldest.Dismiss then oldest.Dismiss() end
+	end
+
+	table.insert(NotifyStack, 1, rec)
+	notifyReflow()
+
+	-- Entrance: fade in + slide in from the notification side with a soft overshoot
+	task.defer(function()
+		if rec.Dismissed then return end
+		rec.Entered = true
+		TweenService:Create(group, Library.NotifyTweenInfo, { GroupTransparency = 0 }):Play()
+		TweenService:Create(group, Library.NotifyEnterInfo, {
+			Position = UDim2.fromOffset(0, group.Position.Y.Offset),
+		}):Play()
+	end)
+
+	-- Re-layout the stack as the card's automatic height settles
+	local sizeConn = group:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		if not rec.Dismissed then notifyReflow() end
+	end)
+	table.insert(rec.Connections, sizeConn)
+
+	-- Hovering pauses the countdown; leaving resumes it
+	local enterConn = group.MouseEnter:Connect(function()
+		rec.Paused = true
+	end)
+	local leaveConn = group.MouseLeave:Connect(function()
+		rec.Paused = false
+	end)
+	table.insert(rec.Connections, enterConn)
+	table.insert(rec.Connections, leaveConn)
+
+	local clickConn = clickZone.MouseButton1Click:Connect(dismiss)
+	table.insert(rec.Connections, clickConn)
+
+	-- Real-time countdown driving the timer bar (tracks true remaining time, pausable)
+	local tickConn
+	tickConn = RunService.Heartbeat:Connect(function(dt)
+		if rec.Dismissed or not group.Parent then
+			if tickConn.Connected then tickConn:Disconnect() end
+			return
+		end
+		if not rec.Paused then
+			rec.Remaining -= dt
+			local alpha = math.clamp(rec.Remaining / duration, 0, 1)
+			timerBar.Size = UDim2.new(alpha, 0, 0, 2)
+			if rec.Remaining <= 0 then
+				dismiss()
+			end
+		end
+	end)
+	table.insert(rec.Connections, tickConn)
+
 	return { Destroy = dismiss }
 end
 
@@ -1528,6 +1699,7 @@ local function buildElementFuncs()
 
 		local menuOpen = false
 		local menuFrame: Frame?
+		local menuFollowConn: RBScriptConnection?
 
 		local function refreshSpecial()
 			if info.SpecialType == "Player" then
@@ -1579,6 +1751,12 @@ local function buildElementFuncs()
 			menuOpen = false
 			arrow.Rotation = 0
 			TweenService:Create(ddStroke, Library.TweenInfo, { Color = Library.Scheme.OutlineColor }):Play()
+			if menuFollowConn then
+				menuFollowConn:Disconnect()
+				menuFollowConn = nil
+			end
+			local i = table.find(OpenDropdowns, dd)
+			if i then table.remove(OpenDropdowns, i) end
 			if menuFrame then menuFrame:Destroy(); menuFrame = nil end
 		end
 
@@ -1604,6 +1782,15 @@ local function buildElementFuncs()
 			New("UICorner", { CornerRadius = UDim.new(0, 4), Parent = menu })
 			Library:AddOutline(menu)
 			menuFrame = menu
+			table.insert(OpenDropdowns, dd)
+			-- Keep the menu glued to the dropdown while the window is dragged or resized
+			menuFollowConn = RunService.RenderStepped:Connect(function()
+				if menuFrame and displayBtn.Parent then
+					local p = displayBtn.AbsolutePosition
+					local s = displayBtn.AbsoluteSize
+					menuFrame.Position = UDim2.fromOffset(p.X, p.Y + s.Y + 4)
+				end
+			end)
 
 			local scroll = New("ScrollingFrame", {
 				AutomaticCanvasSize = Enum.AutomaticSize.Y,
@@ -1913,20 +2100,31 @@ function Library:CreateWindow(windowInfo: { [string]: any }?)
 
 	local sidebarWidth = if info.SidebarCompacted then info.SidebarCompactWidth else math.max(info.MinSidebarWidth, 164)
 
-	local mainFrame = New("TextButton", {
-		Name = "Window",
-		BackgroundColor3 = function() return Library:GetBetterColor(Library.Scheme.BackgroundColor, -1) end,
+	-- CanvasGroup wrapper so the entire window can fade as one unit
+	local windowGroup = New("CanvasGroup", {
+		Name = "WindowGroup",
+		BackgroundTransparency = 1,
 		Position = if info.Center then UDim2.new(0.5, -winSize.X.Offset / 2, 0.5, -winSize.Y.Offset / 2) else info.Position,
 		Size = winSize,
-		Text = "",
-		ClipsDescendants = true,
 		Visible = info.AutoShow == true,
+		GroupTransparency = if info.AutoShow then 0 else 1,
 		ZIndex = 2,
 		Parent = screenGui,
 	})
+	local mainFrame = New("TextButton", {
+		Name = "Window",
+		BackgroundColor3 = function() return Library:GetBetterColor(Library.Scheme.BackgroundColor, -1) end,
+		Position = UDim2.fromScale(0, 0),
+		Size = UDim2.fromScale(1, 1),
+		Text = "",
+		ClipsDescendants = true,
+		Visible = true,
+		ZIndex = 2,
+		Parent = windowGroup,
+	})
 	New("UICorner", { CornerRadius = UDim.new(0, Library.CornerRadius), Parent = mainFrame })
 	Library:AddOutline(mainFrame)
-	local winScale = New("UIScale", { Scale = if info.AutoShow then 1 else 0.94, Parent = mainFrame })
+	local winScale = New("UIScale", { Scale = 1, Parent = mainFrame })
 
 	-- TopBar (48px)
 	local topBar = New("Frame", {
@@ -1942,11 +2140,12 @@ function Library:CreateWindow(windowInfo: { [string]: any }?)
 		Size = UDim2.new(0, 1, 1, -21),
 		ZIndex = 4,
 	})
-	Library:MakeDraggable(mainFrame, topBar)
+	Library:MakeDraggable(windowGroup, topBar)
 
 	-- TitleHolder (left side of TopBar)
 	local titleHolder = New("Frame", {
 		BackgroundTransparency = 1,
+		ClipsDescendants = true,
 		Size = UDim2.new(0, sidebarWidth, 1, 0),
 		ZIndex = 4,
 		Parent = topBar,
@@ -1969,7 +2168,10 @@ function Library:CreateWindow(windowInfo: { [string]: any }?)
 	local titleTexts = New("Frame", {
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundTransparency = 1,
-		Size = UDim2.new(1, -40, 0, 0),
+		-- Fixed offset width: a scale-based size collapses to negative width while the
+		-- sidebar tweens to compact width, which shifts the text upward. A fixed width
+		-- simply gets clipped behind the closing edge instead.
+		Size = UDim2.fromOffset(math.max(info.MinSidebarWidth, 164) - 58, 0),
 		ZIndex = 5,
 		Parent = titleHolder,
 	})
@@ -2135,7 +2337,7 @@ function Library:CreateWindow(windowInfo: { [string]: any }?)
 			ZIndex = 5,
 			Parent = bottomBar,
 		})
-		Library:MakeResizable(mainFrame, resizeBtn)
+		Library:MakeResizable(windowGroup, resizeBtn)
 	end
 
 	-- Sidebar Tabs
@@ -2226,16 +2428,17 @@ function Library:CreateWindow(windowInfo: { [string]: any }?)
 
 	function Library:Toggle(value: boolean?)
 		local nextState = if typeof(value) == "boolean" then value else not Library.Toggled
+		if nextState == Library.Toggled then return end
 		Library.Toggled = nextState
 		if nextState then
-			mainFrame.Visible = true
-			winScale.Scale = 0.94
-			TweenService:Create(winScale, Library.WindowAnimationInfo, { Scale = 1 }):Play()
+			windowGroup.Visible = true
+			windowGroup.GroupTransparency = 1
+			TweenService:Create(windowGroup, Library.WindowFadeInfo, { GroupTransparency = 0 }):Play()
 		else
-			TweenService:Create(winScale, Library.TweenInfo, { Scale = 0.95 }):Play()
-			task.delay(0.13, function()
-				if not Library.Toggled and mainFrame.Parent then
-					mainFrame.Visible = false
+			TweenService:Create(windowGroup, Library.WindowFadeInfo, { GroupTransparency = 1 }):Play()
+			task.delay(Library.WindowFadeInfo.Time + 0.05, function()
+				if not Library.Toggled and windowGroup.Parent then
+					windowGroup.Visible = false
 				end
 			end)
 		end
@@ -2248,14 +2451,47 @@ function Library:CreateWindow(windowInfo: { [string]: any }?)
 	function Window:SetCompact(compact: boolean)
 		Window.SidebarCompacted = compact
 		local w = if compact then info.SidebarCompactWidth else math.max(info.MinSidebarWidth, 164)
-		TweenService:Create(tabsScroll, Library.TweenInfo, { Size = UDim2.new(0, w, 1, -70) }):Play()
-		TweenService:Create(dividerLine, Library.TweenInfo, { Position = UDim2.fromOffset(w, 0) }):Play()
-		TweenService:Create(titleHolder, Library.TweenInfo, { Size = UDim2.new(0, w, 1, 0) }):Play()
-		TweenService:Create(rightWrapper, Library.TweenInfo, { Size = UDim2.new(1, -w - 48, 1, -14) }):Play()
-		TweenService:Create(container, Library.TweenInfo, { Size = UDim2.new(1, -w - 1, 1, -70) }):Play()
-		titleTexts.Visible = not compact
+		local ti = Library.SidebarTransitionInfo
+		TweenService:Create(tabsScroll, ti, { Size = UDim2.new(0, w, 1, -70) }):Play()
+		TweenService:Create(dividerLine, ti, { Position = UDim2.fromOffset(w, 0) }):Play()
+		TweenService:Create(titleHolder, ti, { Size = UDim2.new(0, w, 1, 0) }):Play()
+		TweenService:Create(rightWrapper, ti, { Size = UDim2.new(1, -w - 48, 1, -14) }):Play()
+		TweenService:Create(container, ti, { Size = UDim2.new(1, -w - 1, 1, -70) }):Play()
+
+		-- Sidebar text (window title + tab labels): fades with the panel instead of popping in
+		local texts = {
+			{ titleLabel, 0 },
+			{ subtitleLabel, 0 },
+		}
 		for _, tb in ipairs(Library.TabButtons) do
-			if tb.Label then tb.Label.Visible = not compact end
+			if tb.Label then table.insert(texts, { tb.Label, 0.45 }) end
+		end
+
+		if compact then
+			-- Text fades out behind the closing edge, then hides
+			local fadeOut = TweenInfo.new(ti.Time * 0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+			for _, entry in ipairs(texts) do
+				TweenService:Create(entry[1], fadeOut, { TextTransparency = 1 }):Play()
+			end
+			task.delay(fadeOut.Time, function()
+				if Window.SidebarCompacted then
+					titleTexts.Visible = false
+					for _, tb in ipairs(Library.TabButtons) do
+						if tb.Label then tb.Label.Visible = false end
+					end
+				end
+			end)
+		else
+			-- Reveal: text starts fully transparent and fades in as the panel opens,
+			-- so it reads as if it was always sitting behind the sidebar edge
+			titleTexts.Visible = true
+			for _, tb in ipairs(Library.TabButtons) do
+				if tb.Label then tb.Label.Visible = true end
+			end
+			for _, entry in ipairs(texts) do
+				entry[1].TextTransparency = 1
+				TweenService:Create(entry[1], ti, { TextTransparency = entry[2] }):Play()
+			end
 		end
 	end
 
@@ -2487,6 +2723,10 @@ function Library:CreateWindow(windowInfo: { [string]: any }?)
 
 		function Tab:Show()
 			if Library.ActiveTab == Tab then return end
+			-- Close any open dropdown menus (their popups live outside the tab container)
+			for _, openDD in ipairs(table.clone(OpenDropdowns)) do
+				if openDD.Close then openDD:Close() end
+			end
 			if Library.ActiveTab then Library.ActiveTab:Hide() end
 			Library.ActiveTab = Tab
 			setActive(true)
@@ -2725,12 +2965,31 @@ function Library:Unload()
 		if conn.Connected then conn:Disconnect() end
 	end
 	table.clear(Library.Signals)
+	for _, rec in ipairs(table.clone(NotifyStack)) do
+		if rec.Dismiss and not rec.Dismissed then rec.Dismiss() end
+	end
 	for _, cb in ipairs(Library.UnloadSignals) do
 		Library:SafeCallback(cb)
 	end
 	if Library.ScreenGui then
-		Library.ScreenGui:Destroy()
+		local gui = Library.ScreenGui
 		Library.ScreenGui = nil
+		-- Graceful fade-out: wrap the GUI contents in a CanvasGroup and fade before destroying
+		local fadeGroup = Instance.new("CanvasGroup")
+		fadeGroup.BackgroundTransparency = 1
+		fadeGroup.BorderSizePixel = 0
+		fadeGroup.Size = UDim2.fromScale(1, 1)
+		fadeGroup.ZIndex = 10
+		fadeGroup.Parent = gui
+		for _, child in ipairs(gui:GetChildren()) do
+			if child ~= fadeGroup and child:IsA("GuiObject") then
+				child.Parent = fadeGroup
+			end
+		end
+		TweenService:Create(fadeGroup, Library.WindowFadeInfo, { GroupTransparency = 1 }):Play()
+		task.delay(Library.WindowFadeInfo.Time + 0.05, function()
+			if gui.Parent then gui:Destroy() end
+		end)
 	end
 end
 
